@@ -1,0 +1,4 @@
+pypdf[crypto]==7.4.0
+pypdfium2
+Pillow
+pyinstaller
