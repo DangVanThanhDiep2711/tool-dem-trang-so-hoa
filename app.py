@@ -1,5 +1,6 @@
 import tkinter as tk
 from tkinter import ttk, filedialog, messagebox
+from tkinter import font as tkfont
 from pathlib import Path
 from collections import Counter
 import math
@@ -469,7 +470,8 @@ def update_scan_summary(records):
 def cancel_scan():
     if scan_cancel_event is not None and not scan_cancel_event.is_set():
         scan_cancel_event.set()
-        scan_button.config(text="Đang hủy...", state="disabled")
+        scan_button.set_text("Đang hủy...")
+        scan_button.set_state("disabled")
         set_status("Đang dừng quét sau file hiện tại...", "working")
 
 
@@ -595,8 +597,9 @@ def poll_scan_events():
             if scan_cancel_event is not None:
                 scan_cancel_event.set()
             scan_cancel_event = None
-            scan_button.config(text="Quét", state="normal")
-            export_button.config(state="normal")
+            scan_button.set_text("Quét")
+            scan_button.set_state("normal")
+            export_button.set_state("normal")
             scan_file_count = event[3]
             scan_total_hint_path = None
             scan_count_label.config(
@@ -726,8 +729,9 @@ def scan_folder(folder, rules=None, total_count=None, total_hint_path=None):
         progress.configure(mode="indeterminate")
         progress.start(12)
         scan_percent_label.config(text="Đếm...")
-    scan_button.config(text="Hủy quét", state="normal")
-    export_button.config(state="disabled")
+    scan_button.set_text("Hủy quét")
+    scan_button.set_state("normal")
+    export_button.set_state("disabled")
     set_status("Đang quét PDF...", "working")
     scan_cancel_event = threading.Event()
     is_scanning = True
@@ -1017,17 +1021,123 @@ def set_status(text, kind="ready"):
         status_dot.config(text="●", fg=colors[kind])
 
 
-def add_button_hover(button, hover_color):
-    normal_color = button.cget("bg")
-    button.bind(
-        "<Enter>",
-        lambda _event: button.config(bg=hover_color)
-        if button["state"] != "disabled" else None,
-    )
-    button.bind(
-        "<Leave>",
-        lambda _event: button.config(bg=normal_color),
-    )
+class RoundedButton(tk.Canvas):
+    def __init__(
+        self,
+        parent,
+        text,
+        command,
+        bg,
+        fg,
+        activebackground,
+        activeforeground,
+        font,
+        padx=10,
+        pady=5,
+        cursor="hand2",
+    ):
+        self._text = text
+        self._command = command
+        self._background = bg
+        self._foreground = fg
+        self._active_background = activebackground
+        self._active_foreground = activeforeground
+        self._font = tkfont.Font(root=parent, font=font)
+        self._padx = padx
+        self._pady = pady
+        self._state = "normal"
+        self._hovered = False
+
+        super().__init__(
+            parent,
+            bg=parent.cget("bg"),
+            highlightthickness=0,
+            borderwidth=0,
+            cursor=cursor,
+            takefocus=True,
+        )
+        self.bind("<Button-1>", self._invoke)
+        self.bind("<Return>", self._invoke)
+        self.bind("<space>", self._invoke)
+        self.bind("<Enter>", lambda _event: self.set_hovered(True))
+        self.bind("<Leave>", lambda _event: self.set_hovered(False))
+        self._redraw()
+
+    def _redraw(self):
+        width = self._font.measure(self._text) + self._padx * 2
+        height = max(self._font.metrics("linespace") + self._pady * 2, 28)
+        radius = min(9, height // 2)
+        background = self._background
+        foreground = self._foreground
+
+        if self._state == "disabled":
+            background = "#CBD5E1"
+            foreground = "#64748B"
+        elif self._hovered:
+            background = self._active_background
+            foreground = self._active_foreground
+
+        self.configure(width=width, height=height)
+        self.delete("all")
+        corners = (
+            (0, 0, 2 * radius, 2 * radius, 90),
+            (width - 2 * radius, 0, width, 2 * radius, 0),
+            (width - 2 * radius, height - 2 * radius, width, height, 270),
+            (0, height - 2 * radius, 2 * radius, height, 180),
+        )
+        for x1, y1, x2, y2, start in corners:
+            self.create_arc(
+                x1,
+                y1,
+                x2,
+                y2,
+                start=start,
+                extent=90,
+                style=tk.PIESLICE,
+                fill=background,
+                outline=background,
+            )
+        self.create_rectangle(
+            radius,
+            0,
+            width - radius,
+            height,
+            fill=background,
+            outline=background,
+        )
+        self.create_rectangle(
+            0,
+            radius,
+            width,
+            height - radius,
+            fill=background,
+            outline=background,
+        )
+        self.create_text(
+            width // 2,
+            height // 2,
+            text=self._text,
+            fill=foreground,
+            font=self._font,
+        )
+
+    def _invoke(self, _event):
+        if self._state == "normal" and self._command is not None:
+            self._command()
+        return "break"
+
+    def set_text(self, text):
+        self._text = text
+        self._redraw()
+
+    def set_state(self, state):
+        self._state = state
+        self.configure(cursor="arrow" if state == "disabled" else "hand2")
+        self._redraw()
+
+    def set_hovered(self, hovered):
+        self._hovered = hovered and self._state == "normal"
+        self._redraw()
 
 
 def collapse_folder_panel():
@@ -1410,7 +1520,7 @@ def open_page_details(event=None, record=None):
 
     page_table.bind("<<TreeviewSelect>>", select_page)
     select_page()
-    tk.Button(
+    RoundedButton(
         edit_bar,
         text="Cập nhật khổ",
         command=apply_page_size,
@@ -1418,12 +1528,10 @@ def open_page_details(event=None, record=None):
         fg="#FFFFFF",
         activebackground="#1D4ED8",
         activeforeground="#FFFFFF",
-        relief="flat",
         cursor="hand2",
         font=("Segoe UI", 9, "bold"),
         padx=12,
         pady=5,
-        borderwidth=0,
     ).pack(side="left")
 
 
@@ -1570,7 +1678,7 @@ folder_panel.pack_propagate(False)
 
 collapsed_folder_toggle = tk.Frame(body, bg="#F8FAFC", width=42)
 collapsed_folder_toggle.pack_propagate(False)
-expand_folder_button = tk.Button(
+expand_folder_button = RoundedButton(
     collapsed_folder_toggle,
     text="›",
     command=expand_folder_panel,
@@ -1578,15 +1686,12 @@ expand_folder_button = tk.Button(
     fg="#2563EB",
     activebackground="#DBEAFE",
     activeforeground="#1D4ED8",
-    relief="flat",
     cursor="hand2",
     font=("Segoe UI", 14, "bold"),
     padx=8,
     pady=6,
-    borderwidth=0,
 )
 expand_folder_button.pack(fill="x", pady=(0, 8))
-add_button_hover(expand_folder_button, "#DBEAFE")
 
 folder_header = tk.Frame(folder_panel, bg="#FFFFFF")
 folder_header.pack(fill="x", padx=12, pady=(12, 10))
@@ -1597,7 +1702,7 @@ tk.Label(
     fg="#0F172A",
     font=("Segoe UI", 8, "bold"),
 ).pack(side="left")
-collapse_folder_button = tk.Button(
+collapse_folder_button = RoundedButton(
     folder_header,
     text="‹",
     command=collapse_folder_panel,
@@ -1605,16 +1710,13 @@ collapse_folder_button = tk.Button(
     fg="#475569",
     activebackground="#E2E8F0",
     activeforeground="#1E293B",
-    relief="flat",
     cursor="hand2",
     font=("Segoe UI", 11, "bold"),
     padx=6,
     pady=4,
-    borderwidth=0,
 )
 collapse_folder_button.pack(side="right", padx=(6, 0))
-add_button_hover(collapse_folder_button, "#E2E8F0")
-action = tk.Button(
+action = RoundedButton(
     folder_header,
     text="Chọn thư mục",
     command=choose_source,
@@ -1622,36 +1724,32 @@ action = tk.Button(
     fg="#FFFFFF",
     activebackground="#1D4ED8",
     activeforeground="#FFFFFF",
-    relief="flat",
     cursor="hand2",
     font=("Segoe UI", 9, "bold"),
     padx=9,
     pady=5,
-    borderwidth=0
 )
 action.pack(side="right")
-add_button_hover(action, "#1D4ED8")
 
 root_path_var = tk.StringVar(value=str(last_browse_path))
 path_bar = tk.Frame(folder_panel, bg="#FFFFFF")
 path_bar.pack(fill="x", padx=12, pady=(0, 10))
 path_entry = ttk.Entry(path_bar, textvariable=root_path_var)
 path_entry.pack(side="left", fill="x", expand=True)
-tk.Button(
+RoundedButton(
     path_bar,
     text="...",
     command=choose_source,
     bg="#E2E8F0",
     fg="#334155",
     activebackground="#CBD5E1",
-    relief="flat",
+    activeforeground="#334155",
     cursor="hand2",
     font=("Segoe UI", 9, "bold"),
     padx=9,
     pady=4,
-    borderwidth=0
 ).pack(side="left", padx=(5, 0))
-tk.Button(
+RoundedButton(
     path_bar,
     text="Mở",
     command=lambda: load_root(root_path_var.get()),
@@ -1659,12 +1757,10 @@ tk.Button(
     fg="#FFFFFF",
     activebackground="#1D4ED8",
     activeforeground="#FFFFFF",
-    relief="flat",
     cursor="hand2",
     font=("Segoe UI", 9, "bold"),
     padx=10,
     pady=4,
-    borderwidth=0
 ).pack(side="left", padx=(5, 0))
 path_entry.bind("<Return>", lambda _event: load_root(root_path_var.get()))
 
@@ -1938,7 +2034,7 @@ size_filter.pack(side="left")
 search_var.trace_add("write", lambda *_args: render_table())
 size_filter.bind("<<ComboboxSelected>>", lambda _event: render_table())
 
-export_button = tk.Button(
+export_button = RoundedButton(
     table_toolbar,
     text="Xuất Excel",
     command=export_excel,
@@ -1946,17 +2042,14 @@ export_button = tk.Button(
     fg="#FFFFFF",
     activebackground="#047857",
     activeforeground="#FFFFFF",
-    relief="flat",
     cursor="hand2",
     font=("Segoe UI", 9, "bold"),
     padx=9,
     pady=4,
-    borderwidth=0
 )
 export_button.pack(side="right", padx=(10, 8))
-add_button_hover(export_button, "#047857")
 
-scan_button = tk.Button(
+scan_button = RoundedButton(
     table_toolbar,
     text="Quét",
     command=toggle_scan,
@@ -1964,15 +2057,12 @@ scan_button = tk.Button(
     fg="#FFFFFF",
     activebackground="#1D4ED8",
     activeforeground="#FFFFFF",
-    relief="flat",
     cursor="hand2",
     font=("Segoe UI", 9, "bold"),
     padx=12,
     pady=4,
-    borderwidth=0,
 )
 scan_button.pack(side="right", padx=(0, 8))
-add_button_hover(scan_button, "#1D4ED8")
 
 progress_group = tk.Frame(
     table_toolbar,
