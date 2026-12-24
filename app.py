@@ -20,6 +20,7 @@ from pdf_analysis import (
     set_page_size,
 )
 from tree_selection import (
+    duplicate_name_keys as find_duplicate_name_keys,
     is_same_or_descendant,
     is_selected,
     item_state,
@@ -44,6 +45,8 @@ scan_total_count = 0
 scan_total_known = False
 scan_generation = 0
 scan_total_hint_path = None
+duplicate_name_keys = set()
+duplicate_name_counts = Counter()
 tree_pdf_count = None
 tree_pdf_count_path = None
 tree_pdf_counts = {}
@@ -58,7 +61,7 @@ status_animation_after = None
 status_animation_active = False
 status_animation_frame = 0
 folder_panel_collapsed = False
-APP_TITLE = "PDF Page Counter v1"
+APP_TITLE = "PDF Page Counter V2"
 
 
 def resource_path(filename):
@@ -80,7 +83,7 @@ def set_windows_app_user_model_id():
     set_app_id = ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID
     set_app_id.argtypes = [ctypes.c_wchar_p]
     set_app_id.restype = ctypes.c_long
-    result = set_app_id("PDFPageCounter.Tool")
+    result = set_app_id("PDFPageCounter.Tool.V2")
     if result != 0:
         raise OSError(
             "Could not set the Windows taskbar application ID "
@@ -315,6 +318,9 @@ def record_matches(record):
     selected_size = size_filter_var.get()
     if selected_size == "Lỗi đọc":
         return bool(record["error"])
+    if selected_size == "Tên trùng":
+        name_key = record["name"].strip().casefold()
+        return name_key in duplicate_name_keys
     if selected_size != "Tất cả":
         return any(page["size"] == selected_size for page in record["pages"])
     return True
@@ -347,6 +353,8 @@ def insert_record_row(record, row_index=None, scroll=True):
                 else len(table.get_children())
             ) % 2:
                 tags += ("stripe",)
+        if record["name"].strip().casefold() in duplicate_name_keys:
+            tags += ("duplicate",)
         table.insert(
             "",
             "end",
@@ -427,7 +435,7 @@ def render_table():
 
 
 def refresh_summary():
-    global excel_rows, excel_summary
+    global excel_rows, excel_summary, duplicate_name_keys
     counts = Counter()
     total_files = 0
     total_pages = 0
@@ -478,6 +486,8 @@ def refresh_summary():
         "File loi": errors,
         "Nguong chuyen kho (%)": scan_threshold_percent,
     }
+
+    duplicate_name_keys = find_duplicate_name_keys(pdf_records)
 
     pdf_value.config(text=str(total_files))
     page_value.config(text=str(total_pages))
@@ -556,7 +566,7 @@ def apply_root_pdf_count(directory, count, error):
 def poll_scan_events():
     global is_scanning, scan_cancel_event, scan_fatal_error, scan_file_count
     global scan_total_count, scan_total_known, scan_total_hint_path
-    global live_table_render_after_id
+    global live_table_render_after_id, duplicate_name_keys, duplicate_name_counts
     while True:
         try:
             total_event = scan_total_events.get_nowait()
@@ -590,6 +600,10 @@ def poll_scan_events():
             record["tree_id"] = f"pdf_{len(pdf_records)}"
             pdf_records.append(record)
             new_records.append(record)
+            name_key = record["name"].strip().casefold()
+            duplicate_name_counts[name_key] += 1
+            if duplicate_name_counts[name_key] > 1:
+                duplicate_name_keys.add(name_key)
             file_results += 1
         elif event[0] == "scan_fatal":
             scan_fatal_error = event[1]
@@ -736,7 +750,7 @@ def scan_folder(folder, rules=None, total_count=None, total_hint_path=None):
     global scan_threshold_percent, excel_rows, excel_summary
     global scan_fatal_error, scan_file_count, scan_total_count
     global scan_total_known, scan_generation, scan_total_hint_path
-    global live_table_render_after_id
+    global live_table_render_after_id, duplicate_name_keys, duplicate_name_counts
     if is_scanning:
         set_status("Đang quét; hãy hủy lượt hiện tại trước khi quét lượt mới.", "warning")
         return
@@ -769,6 +783,8 @@ def scan_folder(folder, rules=None, total_count=None, total_hint_path=None):
     excel_rows = []
     excel_summary = {}
     scan_live_summary.clear()
+    duplicate_name_keys.clear()
+    duplicate_name_counts.clear()
     live_table_records.clear()
     if live_table_render_after_id is not None:
         root.after_cancel(live_table_render_after_id)
@@ -2201,7 +2217,7 @@ size_filter_var = tk.StringVar(value="Tất cả")
 size_filter = ttk.Combobox(
     search_bar,
     textvariable=size_filter_var,
-    values=("Tất cả", *SIZES.keys(), "Lỗi đọc"),
+    values=("Tất cả", *SIZES.keys(), "Tên trùng", "Lỗi đọc"),
     state="readonly",
     width=16,
 )
@@ -2309,6 +2325,7 @@ table = ttk.Treeview(
 table.tag_configure("stripe", background="#F8FAFC")
 table.tag_configure("error", foreground="#B91C1C")
 table.tag_configure("success", foreground="#059669")
+table.tag_configure("duplicate", foreground="#C2410C")
 scroll_y.config(command=table.yview)
 scroll_x.config(command=table.xview)
 

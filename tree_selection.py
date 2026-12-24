@@ -1,4 +1,5 @@
 import os
+from collections import Counter
 
 
 def normalize_path(path):
@@ -33,6 +34,19 @@ def item_state(path, rules):
         ):
             return "partial"
     return "checked" if selected else "unchecked"
+
+
+def duplicate_name_keys(records):
+    counts = Counter(
+        record["name"].strip().casefold()
+        for record in records
+        if record.get("name")
+    )
+    return {
+        name_key
+        for name_key, count in counts.items()
+        if count > 1
+    }
 
 
 def selected_roots(rules):

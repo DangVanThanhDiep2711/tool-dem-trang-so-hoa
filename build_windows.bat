@@ -28,11 +28,11 @@ if errorlevel 1 goto build_failed
 ".venv-build\Scripts\python.exe" -m unittest discover -s tests -v
 if errorlevel 1 goto build_failed
 
-".venv-build\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed --name "PDF Page Counter v1" --icon=supervisor_pdf_counter.ico --add-data "supervisor_pdf_counter.ico;." --collect-all cryptography --collect-all pypdfium2 --collect-all pypdfium2_raw app.py
+".venv-build\Scripts\python.exe" -m PyInstaller --noconfirm --clean --onefile --windowed --name "PDF Page Counter V2" --icon=supervisor_pdf_counter.ico --add-data "supervisor_pdf_counter.ico;." --collect-all cryptography --collect-all pypdfium2 --collect-all pypdfium2_raw app.py
 if errorlevel 1 goto build_failed
 
 echo.
-echo Build complete: dist\PDF Page Counter v1.exe
+echo Build complete: dist\PDF Page Counter V2.exe
 pause
 exit /b 0
 

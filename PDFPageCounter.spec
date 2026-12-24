@@ -24,7 +24,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='PDF Page Counter v1',
+    name='PDF Page Counter V2',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,

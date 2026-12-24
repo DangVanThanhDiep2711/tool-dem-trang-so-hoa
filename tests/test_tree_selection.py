@@ -2,7 +2,12 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tree_selection import is_selected, item_state, selected_roots
+from tree_selection import (
+    duplicate_name_keys,
+    is_selected,
+    item_state,
+    selected_roots,
+)
 
 
 class TreeSelectionTests(unittest.TestCase):
@@ -46,6 +51,18 @@ class TreeSelectionTests(unittest.TestCase):
         self.assertTrue(is_selected(self.nested / "page.pdf", rules))
         self.assertFalse(is_selected(self.file, rules))
         self.assertEqual(item_state(self.child, rules), "partial")
+
+    def test_duplicate_name_keys_ignore_case_and_whitespace(self):
+        records = [
+            {"name": " Bao-cao.pdf "},
+            {"name": "bao-cao.PDF"},
+            {"name": "Bao-cao.pdf"},
+            {"name": "Unique.pdf"},
+        ]
+        self.assertEqual(
+            duplicate_name_keys(records),
+            {"bao-cao.pdf"},
+        )
 
 
 if __name__ == "__main__":
