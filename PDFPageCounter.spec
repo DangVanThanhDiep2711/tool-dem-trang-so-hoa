@@ -6,7 +6,6 @@ a = Analysis(
     pathex=[],
     binaries=[],
     datas=[
-        ('pdf_page_counter_tool.png', '.'),
         ('supervisor_pdf_counter.ico', '.'),
     ],
     hiddenimports=[],
@@ -25,7 +24,7 @@ exe = EXE(
     a.binaries,
     a.datas,
     [],
-    name='PDF page counter tool',
+    name='PDF Page Counter v1',
     debug=False,
     bootloader_ignore_signals=False,
     strip=False,
@@ -38,5 +37,5 @@ exe = EXE(
     target_arch=None,
     codesign_identity=None,
     entitlements_file=None,
-    icon=['pdf_page_counter_tool.png'],
+    icon=['supervisor_pdf_counter.ico'],
 )

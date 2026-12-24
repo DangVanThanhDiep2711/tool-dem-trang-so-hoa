@@ -46,18 +46,29 @@ scan_generation = 0
 scan_total_hint_path = None
 tree_pdf_count = None
 tree_pdf_count_path = None
+tree_pdf_counts = {}
 render_generation = 0
 render_after_id = None
+live_table_records = []
+live_table_render_after_id = None
+fit_table_after_id = None
+search_render_after_id = None
 tree_population_generation = 0
 status_animation_after = None
 status_animation_active = False
 status_animation_frame = 0
 folder_panel_collapsed = False
+APP_TITLE = "PDF Page Counter v1"
 
 
 def resource_path(filename):
     base_path = Path(getattr(sys, "_MEIPASS", Path(__file__).resolve().parent))
     return base_path / filename
+
+
+def get_scan_worker_count():
+    cpu_count = os.cpu_count() or 4
+    return max(2, min(16, cpu_count // 3))
 
 
 def set_windows_app_user_model_id():
@@ -187,9 +198,11 @@ def scan_worker(
     seen_files = set()
     pending = {}
     fatal_error = False
+    worker_count = get_scan_worker_count()
+    pending_limit = worker_count * 2
 
     try:
-        with ThreadPoolExecutor(max_workers=4) as executor:
+        with ThreadPoolExecutor(max_workers=worker_count) as executor:
             def pdf_candidates(selection):
                 if selection.is_file() and selection.suffix.lower() == ".pdf":
                     yield selection
@@ -259,8 +272,7 @@ def scan_worker(
                             cancel_event,
                         )
                         pending[future] = pdf
-                        publish_completed()
-                        if len(pending) >= 8:
+                        if len(pending) >= pending_limit:
                             publish_completed(wait_for_one=True)
                     if cancel_event.is_set():
                         break
@@ -354,17 +366,47 @@ def clear_treeview(widget):
         widget.delete(*children[start:start + 500])
 
 
+def flush_live_table_records():
+    global live_table_render_after_id
+    live_table_render_after_id = None
+    batch = live_table_records[:2]
+    del live_table_records[:2]
+    last_inserted_id = None
+    visible_rows = len(table.get_children())
+    for record in batch:
+        if insert_record_row(record, row_index=visible_rows, scroll=False):
+            visible_rows += 1
+            last_inserted_id = record["tree_id"]
+    if last_inserted_id is not None and table.exists(last_inserted_id):
+        table.see(last_inserted_id)
+    if live_table_records:
+        live_table_render_after_id = root.after(
+            25,
+            flush_live_table_records,
+        )
+
+
+def schedule_live_table_flush(records):
+    global live_table_render_after_id
+    live_table_records.extend(records)
+    if live_table_render_after_id is None:
+        live_table_render_after_id = root.after(
+            30,
+            flush_live_table_records,
+        )
+
+
 def render_table_chunk(generation, records, position):
     global render_after_id
     if generation != render_generation:
         return
-    batch = records[position:position + 100]
+    batch = records[position:position + 50]
     for record in batch:
         insert_record_row(record)
     position += len(batch)
     if position < len(records):
         render_after_id = root.after(
-            1, render_table_chunk, generation, records, position
+            16, render_table_chunk, generation, records, position
         )
     else:
         render_after_id = None
@@ -495,6 +537,7 @@ def apply_root_pdf_count(directory, count, error):
         tree_pdf_count = None
         return
     tree_pdf_count = count
+    tree_pdf_counts[normalize_path(directory)] = count
     if (
         is_scanning
         and not scan_total_known
@@ -513,6 +556,7 @@ def apply_root_pdf_count(directory, count, error):
 def poll_scan_events():
     global is_scanning, scan_cancel_event, scan_fatal_error, scan_file_count
     global scan_total_count, scan_total_known, scan_total_hint_path
+    global live_table_render_after_id
     while True:
         try:
             total_event = scan_total_events.get_nowait()
@@ -535,9 +579,7 @@ def poll_scan_events():
 
     file_results = 0
     new_records = []
-    last_result_id = None
-    visible_rows = len(table.get_children())
-    for _ in range(100):
+    for _ in range(20):
         try:
             event = scan_events.get_nowait()
         except queue.Empty:
@@ -548,9 +590,6 @@ def poll_scan_events():
             record["tree_id"] = f"pdf_{len(pdf_records)}"
             pdf_records.append(record)
             new_records.append(record)
-            if insert_record_row(record, row_index=visible_rows, scroll=False):
-                visible_rows += 1
-                last_result_id = record["tree_id"]
             file_results += 1
         elif event[0] == "scan_fatal":
             scan_fatal_error = event[1]
@@ -592,6 +631,32 @@ def poll_scan_events():
                     text=f"Không thể đọc thư mục: {error}",
                     values=("", "error")
                 )
+        elif event[0] == "folder_count":
+            item, generation, path_text, count, error = event[1:]
+            if (
+                generation == tree_population_generation
+                and tree.exists(item)
+                and tree.item(item, "values")[0] == path_text
+            ):
+                tree_pdf_counts[normalize_path(path_text)] = count
+                text = tree.item(item, "text")
+                name = text.split("  📁  ", 1)[-1].split("  (", 1)[0]
+                count_text = (
+                    f"{count} PDF"
+                    if not error
+                    else "PDF không đếm được"
+                )
+                tree.item(
+                    item,
+                    text=f"{checkbox_marker(path_text)}  📁  {name}  ({count_text})",
+                )
+                if (
+                    item_state(Path(path_text), selection_rules) != "unchecked"
+                ):
+                    selection_label.config(
+                        text=f"Mục đang chọn · {count_text}",
+                        fg="#64748B",
+                    )
         elif event[0] == "scan_done":
             is_scanning = False
             if scan_cancel_event is not None:
@@ -633,7 +698,12 @@ def poll_scan_events():
                 progress.configure(maximum=max(scan_file_count, 1))
                 progress["value"] = max(scan_file_count, 1)
                 scan_percent_label.config(text="100%")
+            if live_table_render_after_id is not None:
+                root.after_cancel(live_table_render_after_id)
+                live_table_render_after_id = None
+            live_table_records.clear()
             refresh_summary()
+            render_table()
             if event[2]:
                 set_status(
                     f"Đã hủy · hoàn tất {event[1]}/{scan_file_count} file",
@@ -654,12 +724,11 @@ def poll_scan_events():
     if file_results:
         if is_scanning:
             update_scan_summary(new_records)
+            schedule_live_table_flush(new_records)
         scan_count_label.config(text=f"Đã quét: {len(pdf_records)} file")
         update_scan_progress(len(pdf_records))
-        if last_result_id is not None and table.exists(last_result_id):
-            table.see(last_result_id)
     events_pending = not scan_events.empty() or not scan_total_events.empty()
-    root.after(1 if events_pending else 100, poll_scan_events)
+    root.after(50 if events_pending else 100, poll_scan_events)
 
 
 def scan_folder(folder, rules=None, total_count=None, total_hint_path=None):
@@ -667,6 +736,7 @@ def scan_folder(folder, rules=None, total_count=None, total_hint_path=None):
     global scan_threshold_percent, excel_rows, excel_summary
     global scan_fatal_error, scan_file_count, scan_total_count
     global scan_total_known, scan_generation, scan_total_hint_path
+    global live_table_render_after_id
     if is_scanning:
         set_status("Đang quét; hãy hủy lượt hiện tại trước khi quét lượt mới.", "warning")
         return
@@ -699,6 +769,10 @@ def scan_folder(folder, rules=None, total_count=None, total_hint_path=None):
     excel_rows = []
     excel_summary = {}
     scan_live_summary.clear()
+    live_table_records.clear()
+    if live_table_render_after_id is not None:
+        root.after_cancel(live_table_render_after_id)
+        live_table_render_after_id = None
     render_table()
     pdf_value.config(text="0")
     page_value.config(text="0")
@@ -732,7 +806,10 @@ def scan_folder(folder, rules=None, total_count=None, total_hint_path=None):
     scan_button.set_text("Hủy quét")
     scan_button.set_state("normal")
     export_button.set_state("disabled")
-    set_status("Đang quét PDF...", "working")
+    set_status(
+        f"Đang quét PDF... ({get_scan_worker_count()} luồng)",
+        "working",
+    )
     scan_cancel_event = threading.Event()
     is_scanning = True
     worker = threading.Thread(
@@ -804,9 +881,18 @@ def read_tree_entries_worker(item, generation, path_text):
         for entry in Path(path_text).iterdir():
             try:
                 if entry.is_dir():
-                    entries.append(("directory", entry))
+                    try:
+                        count = sum(
+                            1
+                            for child in entry.iterdir()
+                            if child.is_file()
+                            and child.suffix.lower() == ".pdf"
+                        )
+                        entries.append(("directory", entry, count, ""))
+                    except OSError as exc:
+                        entries.append(("directory", entry, 0, str(exc)))
                 elif entry.is_file() and entry.suffix.lower() == ".pdf":
-                    entries.append(("file", entry))
+                    entries.append(("file", entry, 0, ""))
             except OSError as exc:
                 if not first_error:
                     first_error = str(exc)
@@ -817,16 +903,58 @@ def read_tree_entries_worker(item, generation, path_text):
     scan_events.put(("tree_entries", item, generation, entries, first_error))
 
 
+def count_folder_worker(item, generation, path_text):
+    directory = Path(path_text)
+    errors = []
+
+    def handle_walk_error(error):
+        if not errors:
+            errors.append(str(error))
+
+    try:
+        count = sum(
+            filename.lower().endswith(".pdf")
+            for _current, _directories, filenames in os.walk(
+                directory,
+                onerror=handle_walk_error,
+            )
+            for filename in filenames
+        )
+        scan_events.put((
+            "folder_count",
+            item,
+            generation,
+            str(directory),
+            count,
+            errors[0] if errors else "",
+        ))
+    except Exception as exc:
+        scan_events.put((
+            "folder_count",
+            item,
+            generation,
+            str(directory),
+            0,
+            str(exc),
+        ))
+
+
 def insert_tree_batch(item, generation, entries, position):
     if generation != tree_population_generation or not tree.exists(item):
         return
-    batch = entries[position:position + 100]
-    for kind, entry in batch:
+    batch = entries[position:position + 50]
+    for kind, entry, count, error in batch:
         if kind == "directory":
+            tree_pdf_counts[normalize_path(entry)] = count
+            count_text = (
+                f"{count} PDF trực tiếp"
+                if not error
+                else "PDF không đếm được"
+            )
             child = tree.insert(
                 item,
                 "end",
-                text=f"{checkbox_marker(entry)}  📁  {entry.name}",
+                text=f"{checkbox_marker(entry)}  📁  {entry.name}  ({count_text})",
                 values=(str(entry), "directory")
             )
             tree.insert(
@@ -841,7 +969,7 @@ def insert_tree_batch(item, generation, entries, position):
             )
     position += len(batch)
     if position < len(entries):
-        root.after(1, insert_tree_batch, item, generation, entries, position)
+        root.after(16, insert_tree_batch, item, generation, entries, position)
 
 
 def load_root(path):
@@ -856,6 +984,7 @@ def load_root(path):
         )
         return
 
+    tree_pdf_counts.clear()
     last_browse_path = directory
     tree_pdf_count = None
     tree_pdf_count_path = normalize_path(directory)
@@ -935,10 +1064,29 @@ def toggle_tree_item(item):
     if kind == "file":
         message = "Đã chọn file PDF." if selected else "Đã bỏ chọn file PDF."
     else:
-        message = (
-            "Đã chọn mục này cùng toàn bộ mục con."
-            if selected else "Đã bỏ chọn mục này cùng toàn bộ mục con."
+        count = tree_pdf_counts.get(normalize_path(path))
+        count_text = (
+            f"{count} file PDF trực tiếp"
+            if count is not None
+            else "Đang đếm file PDF trong thư mục"
         )
+        message = (
+            f"Đã chọn mục này · {count_text}"
+            if selected
+            else f"Đã bỏ chọn mục này · {count_text}"
+        )
+        if selected:
+            text = tree.item(item, "text")
+            name = text.split("  📁  ", 1)[-1].split("  (", 1)[0]
+            tree.item(
+                item,
+                text=f"{checkbox_marker(path)}  📁  {name}  (đang đếm...)",
+            )
+            threading.Thread(
+                target=count_folder_worker,
+                args=(item, tree_population_generation, str(path)),
+                daemon=True,
+            ).start()
     selection_label.config(
         text=message,
         fg="#64748B"
@@ -1008,7 +1156,22 @@ def set_status(text, kind="ready"):
         "success": "#34D399",
         "warning": "#FBBF24",
     }
-    status.config(text=text, fg=colors[kind])
+    pill_colors = {
+        "ready": "#14352B",
+        "working": "#172F4D",
+        "success": "#14352B",
+        "warning": "#4A3916",
+    }
+    status_pill.config(
+        bg=pill_colors[kind],
+        highlightbackground=colors[kind],
+    )
+    status_dot.config(bg=pill_colors[kind], fg=colors[kind])
+    status.config(
+        text=text,
+        bg=pill_colors[kind],
+        fg=colors[kind],
+    )
     if kind == "working":
         if not status_animation_active:
             status_animation_active = True
@@ -1455,25 +1618,32 @@ def open_page_details(event=None, record=None):
 
     def populate_pages(selected_id=None):
         clear_treeview(page_table)
-        for index, page in enumerate(record["pages"]):
-            page_table.insert(
-                "",
-                "end",
-                iid=str(index),
-                values=(
-                    page["page_number"],
-                    f'{page["width_mm"]:.2f} × {page["height_mm"]:.2f}',
-                    f'{page["area_ratio"]:.4f}',
-                    page["detected_size"],
-                    page["size"],
-                    SIZES[page["size"]][2],
-                ),
-            )
-        if selected_id is not None and page_table.exists(selected_id):
-            page_table.selection_set(selected_id)
-            page_table.see(selected_id)
-        elif record["pages"]:
-            page_table.selection_set("0")
+        def insert_page_chunk(position):
+            for index in range(position, min(position + 50, len(record["pages"]))):
+                page = record["pages"][index]
+                page_table.insert(
+                    "",
+                    "end",
+                    iid=str(index),
+                    values=(
+                        page["page_number"],
+                        f'{page["width_mm"]:.2f} × {page["height_mm"]:.2f}',
+                        f'{page["area_ratio"]:.4f}',
+                        page["detected_size"],
+                        page["size"],
+                        SIZES[page["size"]][2],
+                    ),
+                )
+            position += 50
+            if position < len(record["pages"]):
+                window.after(16, insert_page_chunk, position)
+            elif selected_id is not None and page_table.exists(selected_id):
+                page_table.selection_set(selected_id)
+                page_table.see(selected_id)
+            elif record["pages"]:
+                page_table.selection_set("0")
+
+        insert_page_chunk(0)
 
     populate_pages()
 
@@ -1537,19 +1707,16 @@ def open_page_details(event=None, record=None):
 
 set_windows_app_user_model_id()
 root = tk.Tk()
-root.title("PDF page counter tool")
+root.title(APP_TITLE)
 app_icon_path = resource_path("pdf_page_counter_tool.png")
 if not app_icon_path.is_file():
-    app_icon_path = (
-        Path.home()
-        / "Downloads"
-        / "Gemini_Generated_Image_1f1eb395e7217da9.png"
-    )
+    app_icon_path = resource_path("supervisor_pdf_counter.ico")
 if app_icon_path.is_file():
-    app_icon_image = tk.PhotoImage(file=str(app_icon_path))
-    root.iconphoto(True, app_icon_image)
-else:
-    root.iconbitmap(str(resource_path("supervisor_pdf_counter.ico")))
+    if app_icon_path.suffix.lower() == ".ico":
+        root.iconbitmap(str(app_icon_path))
+    else:
+        app_icon_image = tk.PhotoImage(file=str(app_icon_path))
+        root.iconphoto(True, app_icon_image)
 root.geometry("1280x860")
 root.minsize(1080, 720)
 root.configure(bg="#F8FAFC")
@@ -1625,7 +1792,7 @@ logo.pack(side="left", pady=18)
 
 tk.Label(
     brand,
-    text="PDF page counter tool",
+    text=APP_TITLE,
     bg="#0F172A",
     fg="#F8FAFC",
     font=("Segoe UI", 16, "bold")
@@ -1642,24 +1809,32 @@ tk.Label(
 header_status = tk.Frame(header, bg="#0F172A")
 header_status.pack(side="right", padx=(0, 20))
 
-status_dot = tk.Label(
+status_pill = tk.Frame(
     header_status,
+    bg="#14352B",
+    highlightthickness=1,
+    highlightbackground="#4ADE80",
+)
+status_pill.pack(side="left", pady=15)
+
+status_dot = tk.Label(
+    status_pill,
     text="●",
-    bg="#0F172A",
+    bg="#14352B",
     fg="#4ADE80",
     width=2,
     font=("Segoe UI", 10, "bold"),
 )
-status_dot.pack(side="left", padx=(0, 8), pady=15)
+status_dot.pack(side="left", padx=(7, 2), pady=5)
 status = tk.Label(
-    header_status,
+    status_pill,
     text="Sẵn sàng",
-    bg="#0F172A",
+    bg="#14352B",
     fg="#4ADE80",
-    font=("Segoe UI", 9),
+    font=("Segoe UI", 9, "bold"),
     anchor="e",
 )
-status.pack(side="left")
+status.pack(side="left", padx=(0, 10), pady=5)
 
 tk.Frame(root, bg="#2563EB", height=3).pack(fill="x")
 
@@ -1783,7 +1958,7 @@ tree.bind("<Button-1>", on_tree_click)
 tree.insert(
     "",
     "end",
-    text="Chọn thư mục gốc để hiển thị danh sách PDF.",
+    text="Chưa chọn thư mục",
     values=("", "placeholder")
 )
 
@@ -2031,8 +2206,22 @@ size_filter = ttk.Combobox(
     width=16,
 )
 size_filter.pack(side="left")
-search_var.trace_add("write", lambda *_args: render_table())
-size_filter.bind("<<ComboboxSelected>>", lambda _event: render_table())
+
+def schedule_table_render(_event=None, *_args):
+    global search_render_after_id
+    if search_render_after_id is not None:
+        root.after_cancel(search_render_after_id)
+    search_render_after_id = root.after(30, apply_scheduled_table_render)
+
+
+def apply_scheduled_table_render():
+    global search_render_after_id
+    search_render_after_id = None
+    render_table()
+
+
+search_var.trace_add("write", schedule_table_render)
+size_filter_var.trace_add("write", schedule_table_render)
 
 export_button = RoundedButton(
     table_toolbar,
@@ -2137,7 +2326,9 @@ table.column("status", width=150, minwidth=50, stretch=False)
 table.bind("<Double-1>", open_file_location)
 table.bind("<Button-3>", show_table_context_menu)
 
-def fit_table_columns(event=None):
+def apply_fit_table_columns(event=None):
+    global fit_table_after_id
+    fit_table_after_id = None
     available_width = max(
         (event.width if event is not None else table.winfo_width()) - 4,
         1,
@@ -2158,6 +2349,17 @@ def fit_table_columns(event=None):
     )
     for name, width in widths.items():
         table.column(name, width=max(width, 50))
+
+
+def fit_table_columns(event=None):
+    global fit_table_after_id
+    if fit_table_after_id is not None:
+        root.after_cancel(fit_table_after_id)
+    fit_table_after_id = root.after(
+        80,
+        apply_fit_table_columns,
+        event,
+    )
 
 
 table.bind("<Configure>", fit_table_columns, add="+")
